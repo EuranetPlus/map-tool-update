@@ -1,4 +1,5 @@
 import { csvParse } from 'd3-dsv';
+import JSON5 from 'json5';
 
 export const LEGACY_FEATURES_PATH = 'src/lib/stores/config-features.js';
 export const LEGACY_TEXT_PATH = 'src/lib/stores/config-text.json';
@@ -20,13 +21,9 @@ const TEXT_FIELDS = {
 export function parseLegacyFeatures(content) {
 	const match = content.match(/export\s+const\s+config\s*=\s*([\s\S]*?)\s*;?\s*$/);
 	if (!match) throw new Error('Legacy map settings are not compatible');
-	// Preserve quoted strings while removing comments; never execute repository code.
-	const expression = match[1]
-		.replace(/;\s*$/, '')
-		.replace(/"(?:\\.|[^"\\])*"|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (token) =>
-			token.startsWith('"') ? token : ''
-		);
-	const config = JSON.parse(expression);
+	// Legacy files contain object literals with comments, unquoted keys and single quotes.
+	// Parse them as data without stripping URL contents or executing repository code.
+	const config = JSON5.parse(match[1].replace(/;\s*$/, ''));
 	if (
 		!config ||
 		typeof config !== 'object' ||
