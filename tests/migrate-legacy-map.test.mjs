@@ -8,6 +8,9 @@ import {
 import { buildMigrationTree, modernizeLanguage } from '../src/lib/server/migrate-legacy-map.js';
 const fixture = JSON.parse(fs.readFileSync(new URL('./fixtures/legacy-map.json', import.meta.url)));
 const config = normalizeLegacyMap(parseLegacyFeatures(fixture.features), fixture.text, fixture.csv);
+const over65 = JSON.parse(
+	fs.readFileSync(new URL('./fixtures/legacy-over65-map.json', import.meta.url))
+);
 const entries = [
 	{ path: 'src/routes/index.svelte', type: 'blob', mode: '100644', sha: 'old-page' },
 	{ path: '.github/workflows/translate.yaml', type: 'blob', mode: '100644', sha: 'old-workflow' },
@@ -31,6 +34,31 @@ const readLanguage = async (lang) =>
 				extraInfoLink_DE: 'Existing link',
 				tooltip1: 'Unit'
 			};
+
+test('converts an imported over65 map into the current format on its first update', async () => {
+	const loaded = normalizeLegacyMap(parseLegacyFeatures(over65.features), over65.text, over65.csv);
+	const editedCsv = loaded.data.replace('Germany,DE,0.352', 'Germany,DE,0.220');
+	const tree = await buildMigrationTree({
+		config: { ...loaded, data: editedCsv },
+		translations: {},
+		entries,
+		runtimeFiles,
+		readLanguage: async () => over65.text
+	});
+	const byPath = Object.fromEntries(tree.map((entry) => [entry.path, entry]));
+	const source = byPath['src/lib/stores/config-map.js'].content;
+	const migrated = JSON.parse(
+		source.slice(source.indexOf('writable(') + 9, source.lastIndexOf(');'))
+	);
+	assert.equal(migrated.mapTitle, 'population-over65');
+	assert.equal(migrated.vercelURL, 'https://map-proportion-population-over65.vercel.app/');
+	assert.equal(migrated.title, over65.text.heading);
+	assert.equal(migrated.parsedData.length, 27);
+	assert.equal(migrated.parsedData.find((row) => row.id === 'DE').value, 0.22);
+	assert.equal(byPath['static/data/thematic/data.csv'].content, editedCsv);
+	assert.equal(byPath['src/routes/+page.svelte'].content, runtimeFiles['src/routes/+page.svelte']);
+	assert.equal(byPath['IFRAME.md'], undefined);
+});
 
 test('migrates a value update atomically to the current renderer with unchanged CSV meaning', async () => {
 	const edited = {
