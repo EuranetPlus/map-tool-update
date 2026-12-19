@@ -27,9 +27,9 @@ export function isVercelProjectLimit(response, error) {
 	);
 }
 
-async function netlify(path, body) {
-	const token = env.NETLIFY_AUTH_TOKEN;
-	const team = env.NETLIFY_ACCOUNT_SLUG;
+async function netlify(path, operation, body) {
+	const token = env.NETLIFY_AUTH_TOKEN?.trim();
+	const team = env.NETLIFY_ACCOUNT_SLUG?.trim();
 	if (!token || !team) throw new Error('Netlify deployment is not configured');
 
 	const response = await fetch(`https://api.netlify.com/api/v1/${path}`, {
@@ -37,18 +37,46 @@ async function netlify(path, body) {
 		headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
 		body: body ? JSON.stringify(body) : undefined
 	});
-	if (!body && response.status === 404) return null;
-	if (!response.ok) throw new Error(`Netlify API request failed (HTTP ${response.status})`);
+	if (!response.ok) {
+		throw new Error(`Netlify API failed to ${operation} (HTTP ${response.status})`);
+	}
 	return response.json();
 }
 
+// Search within the configured team. A successful empty list means no project exists.
+async function findNetlifySite(name) {
+	const team = env.NETLIFY_ACCOUNT_SLUG?.trim();
+	if (!team) throw new Error('Netlify deployment is not configured');
+	const query = new URLSearchParams({ name, per_page: '100' });
+	const sites = await netlify(`${encodeURIComponent(team)}/sites?${query}`, 'list team projects');
+	if (!Array.isArray(sites)) throw new Error('Netlify returned an invalid project list');
+	return sites.find((site) => site.name?.toLowerCase() === name);
+}
+
+function githubRepositoryPath(value) {
+	if (typeof value !== 'string') return '';
+	return value
+		.replace(/^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)/i, '')
+		.replace(/\.git$/i, '')
+		.toLowerCase();
+}
+
 function siteResult(site, owner, repo) {
-	if (
-		site.account_slug !== env.NETLIFY_ACCOUNT_SLUG ||
-		site.build_settings?.repo_path?.toLowerCase() !== `${owner}/${repo}`.toLowerCase() ||
-		site.build_settings?.repo_branch !== 'main'
-	)
-		throw new Error('Netlify project is not linked to the expected team and repository');
+	if (site.account_slug?.toLowerCase() !== env.NETLIFY_ACCOUNT_SLUG?.trim().toLowerCase()) {
+		throw new Error('Netlify project is in an unexpected team');
+	}
+
+	const expectedRepo = `${owner}/${repo}`.toLowerCase();
+	const linkedRepository = site.build_settings ?? site.repo;
+	const repoPath = linkedRepository?.repo_path || site.repo?.repo_path ||
+		linkedRepository?.repo_url || site.repo?.repo_url;
+	if (githubRepositoryPath(repoPath) !== expectedRepo) {
+		throw new Error('Netlify project is not linked to the expected GitHub repository');
+	}
+	const branch = linkedRepository.repo_branch || site.repo?.repo_branch;
+	if (branch !== 'main' && branch !== 'refs/heads/main') {
+		throw new Error('Netlify project does not deploy from the main branch');
+	}
 
 	const url = new URL(site.ssl_url || site.url);
 	if (!['http:', 'https:'].includes(url.protocol) || !url.hostname.endsWith('.netlify.app')) {
@@ -71,14 +99,14 @@ export async function isNetlifyMap(octokit, owner, repo) {
 
 export async function getNetlifyMap(octokit, owner, repo) {
 	if (!(await isNetlifyMap(octokit, owner, repo))) return null;
-	const site = await netlify(`sites/${repo.toLowerCase()}.netlify.app`);
+	const site = await findNetlifySite(repo.toLowerCase());
 	if (!site) throw new Error('The Netlify project for this map has not been created yet');
 	return siteResult(site, owner, repo);
 }
 
 export async function deployNetlifyMap(octokit, repository) {
 	const installationId = Number(env.NETLIFY_GITHUB_INSTALLATION_ID);
-	const team = env.NETLIFY_ACCOUNT_SLUG;
+	const team = env.NETLIFY_ACCOUNT_SLUG?.trim();
 	if (
 		!env.NETLIFY_AUTH_TOKEN ||
 		!team ||
@@ -95,7 +123,7 @@ export async function deployNetlifyMap(octokit, repository) {
 	if (!/^map-[a-z0-9-]+$/.test(name)) {
 		throw new Error('Netlify requires a map- repository name with letters, numbers and hyphens');
 	}
-	const existing = await netlify(`sites/${name}.netlify.app`);
+	const existing = await findNetlifySite(name);
 	if (existing) return siteResult(existing, owner, repo);
 
 	const scope = { owner, repo };
@@ -120,7 +148,7 @@ export async function deployNetlifyMap(octokit, repository) {
 		});
 		await octokit.git.updateRef({ ...scope, ref: 'heads/main', sha: commit.sha });
 	}
-	const site = await netlify(`${encodeURIComponent(team)}/sites`, {
+	const site = await netlify(`${encodeURIComponent(team)}/sites`, 'create the project from GitHub', {
 		name,
 		repo: {
 			provider: 'github',
